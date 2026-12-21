@@ -1,0 +1,150 @@
+import {connect,allBooks,metadata,getPDF,update,insert,remove,backup,unpack} from './storage.js'
+import * as pdf from './pdf.min.mjs'
+pdf.GlobalWorkerOptions.workerSrc='./pdf.worker.min.mjs'
+const $=id=>document.getElementById(id), esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const paths={book:'M12 6Q7 2 2 4V19Q7 17 12 21Q17 17 22 19V4Q17 2 12 6V21',lib:'M4 4V20M9 4V20M14 5L20 19',mark:'M4 15L14 5L19 10L9 20H4ZM14 5L17 2L22 7L19 10M2 22H13',add:'M12 5V19M5 12H19',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15L21 21',up:'M12 16V3M6 9L12 3L18 9M3 15V20H21V15',back:'M20 12H4M11 5L4 12L11 19',left:'M15 5L8 12L15 19',right:'M9 5L16 12L9 19',area:'M3 3H8M11 3H15M18 3H21V8M21 11V15M21 18V21H16M13 21H9M6 21H3V16M3 13V9M3 6V3',trash:'M3 6H21M9 6V3H15V6M6 6L7 21H17L18 6M10 10V17M14 10V17',grid:'M4 4H10V10H4ZM14 4H20V10H14ZM4 14H10V20H4ZM14 14H20V20H14Z',list:'M4 6H5M9 6H21M4 12H5M9 12H21M4 18H5M9 18H21',close:'M5 5L19 19M19 5L5 19'}
+const icon=n=>'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="'+paths[n]+'"/></svg>'
+const btn=(id,i,label,cls='')=>'<button class="'+cls+'" id="'+id+'" aria-label="'+label+'" title="'+label+'">'+icon(i)+'</button>'
+let books=[],active,doc,pageToken=0,zoom=1,color=0,area=false,tab=0,list=false,query='',timer,queue=Promise.resolve(),busy=false
+const colors=['#ffdc33','#71df97','#ff95b3','#79c8ff']
+$('app').innerHTML='<div id="home"></div><div id="reader" hidden></div><input id="file" type="file" multiple accept=".pdf,application/pdf,.folio,application/octet-stream" hidden><dialog id="popup"></dialog><div role="status" id="toast" hidden></div>'
+function message(t,ms=3600){clearTimeout(timer);$('toast').textContent=t;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,ms)}
+function save(){
+ active.time=Date.now()
+ const data=structuredClone(active)
+ queue=queue.then(()=>update(data)).catch(()=>message('Falha ao salvar. Confira o espaço disponível e tente novamente.',8000))
+}
+function home(){
+ $('reader').hidden=true;$('home').hidden=false
+ books.sort((a,b)=>b.time-a.time)
+ $('home').innerHTML=`<header><div class="bar"><strong>${icon('book')}Fólio</strong><nav><button id="lib" class="${tab?'':'current'}">${icon('lib')}Biblioteca</button><button id="marks" class="${tab?'current':''}">${icon('mark')}Destaques</button></nav><span class="avatar">RP</span></div></header>
+ <main><section class="hero"><h1>${tab?'Meus destaques':'Minha biblioteca'}</h1><p>${tab?'Releia os trechos que você marcou.':'Seus livros, suas leituras, no seu ritmo.'}</p><button class="primary" id="upload">${icon('add')}Adicionar PDF</button></section>
+ <div class="tools"><h2>${tab?'Trechos salvos':'Meus livros'} <small>${tab?books.reduce((n,b)=>n+b.marks.length,0):books.length}</small></h2><label>${icon('search')}<input type="search" value="${esc(query)}" id="search" placeholder="Buscar ${tab?'destaques':'livros'}..." aria-label="Pesquisar"></label>${tab?'':'<div class="switch">'+btn('grid','grid','Grade',list?'':'on')+btn('list','list','Lista',list?'on':'')+'</div>'}</div><div id="results"></div><p class="local">Livros salvos neste navegador. Use a seta de download no livro para salvar uma cópia com os destaques. Restaure o arquivo .folio em <button id="restore">Importar cópia</button>.</p></main>`
+ $('restore').onclick=$('upload').onclick=()=>$('file').click()
+ $('lib').onclick=()=>{tab=0;query='';home()};$('marks').onclick=()=>{tab=1;query='';home()}
+ $('search').oninput=e=>{query=e.target.value;results()}
+ if(!tab){$('grid').onclick=()=>{list=false;home()};$('list').onclick=()=>{list=true;home()}}
+ results()
+}
+function results(){
+ let box=$('results');box.className=list||tab?'rows':'cards';box.replaceChildren()
+ const matches=t=>t.toLowerCase().includes(query.trim().toLowerCase())
+ for(const b of books){
+ if(tab){for(const m of b.marks)if(matches(b.title+' '+m.text))box.append(markRow(b,m));continue}
+ if(!matches(b.title))continue
+ const item=document.createElement('article')
+ item.innerHTML=`<button class="card"><img alt="" src="${b.cover||'./paisagem.svg'}"><div><b>${esc(b.title)}</b><p>Pág. ${b.page} de ${b.pages}</p><progress value="${b.page}" max="${b.pages}"></progress></div></button><button class="backup" title="Salvar cópia com destaques" aria-label="Salvar cópia com destaques">${icon('up')}</button><button class="remove"  title="Excluir livro" aria-label="Excluir livro">${icon('trash')}</button>`
+ item.firstChild.onclick=()=>openBook(b)
+ item.querySelector('.backup').onclick=async()=>{await queue;await backup(b)}
+ item.lastChild.onclick=async()=>{if(confirm('Excluir “'+b.title+'” e seus destaques?')){await queue;await remove(b.id);books=books.filter(v=>v!==b);home()}}
+ box.append(item)
+ }
+ if(!box.childElementCount){box.className='empty'
+ box.innerHTML=query?'<p>Nenhum resultado encontrado.</p>':tab?'<span>'+icon('mark')+'</span><h3>Nenhum destaque ainda</h3><p>Selecione um trecho durante a leitura para salvá-lo aqui.</p>':'<span>'+icon('up')+'</span><h3>Adicione seu primeiro livro</h3><p>Arraste um PDF para cá ou <button id="pick">escolha um arquivo</button></p>'
+ if($('pick')){$('pick').onclick=()=>$('file').click();box.onclick=e=>{if(!e.target.closest('button'))$('file').click()};box.style.cursor='pointer'}}
+}
+function markRow(b,m){
+ const row=document.createElement('div');row.className='row';row.style.borderColor=colors[m.color]
+ row.innerHTML='<button><b>'+esc(m.text)+'</b><p>'+esc(b.title)+' · Pág. '+m.page+'</p></button><button title="Excluir destaque" aria-label="Excluir destaque">'+icon('trash')+'</button>'
+ row.firstChild.onclick=()=>{$('popup').close();if(active)go(m.page);else openBook(b,m.page)}
+ row.lastChild.onclick=async()=>{if(!confirm('Excluir este destaque?'))return;b.marks=b.marks.filter(x=>x!==m);row.remove();if(active){save();render();showMarks()}else{await queue;await update(b);home()}}
+ return row
+}
+const load=data=>pdf.getDocument({data,isEvalSupported:false,useSystemFonts:true}).promise
+async function upload(files){
+ if(busy||active||!files.length)return
+ busy=true
+ const errors=[]
+ for(const original of files){
+ let d
+ try{
+   message('Adicionando '+original.name+'…',120000)
+   const {file,title,page,marks}=await unpack(original)
+   d=await load(await file.arrayBuffer())
+   const b={id:crypto.randomUUID(),title:title||original.name.replace(/\.pdf$/i,''),pages:d.numPages,page:Math.min(d.numPages,Math.max(1,page||1)),marks:marks||[],time:Date.now()}
+   try{
+     const p=await d.getPage(1),c=document.createElement('canvas')
+     const base=p.getViewport({scale:1})
+     const v=p.getViewport({scale:420/Math.max(base.width,base.height)})
+     c.width=v.width;c.height=v.height
+     await p.render({canvas:c,viewport:v}).promise
+     b.cover=c.toDataURL('image/jpeg',.78)
+   }catch(error){console.warn('Capa indisponível',error)}
+   await insert(b,new Blob([await file.arrayBuffer()],{type:'application/pdf'}))
+   books.unshift(b)
+ }catch(e){
+   const reason={PasswordException:'PDF protegido por senha',InvalidPDFException:'PDF inválido ou danificado',QuotaExceededError:'Espaço insuficiente no navegador',NotReadableError:'Baixe o arquivo no aparelho e tente novamente',SecurityError:'O navegador bloqueou o armazenamento'}[e.name]
+   errors.push(original.name+' — '+(reason||e.message))
+ }finally{d?.destroy()}
+ }
+ busy=false;tab=0;query='';home()
+ if(errors.length)alert('Não foi possível importar\n'+errors.join('\n'))
+ else message('Importação concluída.')
+}
+$('file').onchange=e=>{upload([...e.target.files]);e.target.value=''}
+window.ondragover=e=>e.preventDefault();window.ondrop=e=>{e.preventDefault();upload([...e.dataTransfer.files])}
+async function openBook(b,page=b.page){
+ if(busy)return;busy=true;message('Abrindo livro…',60000)
+ try{await queue;const latest=await metadata(b.id);if(!tab)page=latest.page;Object.assign(b,latest);doc=await load(await (await getPDF(b.id)).arrayBuffer());active=b;zoom=1;area=false
+ $('home').hidden=true;$('reader').hidden=false;$('toast').hidden=true
+ $('reader').innerHTML=`<div class="top">${btn('return','back','Voltar')}<b>${esc(b.title)}</b><button id="notes">${icon('mark')} Destaques</button></div>
+ <div class="palette">${colors.map((c,i)=>'<button aria-label="'+['Amarelo','Verde','Rosa','Azul'][i]+'" style="background:'+c+'" class="color"></button>').join('')}<button id="rectangle">${icon('area')} Área</button><button id="minus" aria-label="Reduzir">−</button><button id="plus" aria-label="Ampliar">+</button></div>
+ <div id="stage"><div id="paper"></div></div><div class="bottom">${btn('prev','left','Anterior')}<input type="number" aria-label="Página" id="page" min="1" max="${b.pages}"> de ${b.pages}${btn('next','right','Próxima')}</div>`
+ $('return').onclick=async()=>{active=null;pageToken++;doc.destroy();$('reader').replaceChildren();home();await queue}
+ $('notes').onclick=showMarks
+ $('prev').onclick=()=>go(b.page-1);$('next').onclick=()=>go(b.page+1)
+ $('page').onchange=e=>go(+e.target.value);$('page').onkeydown=e=>{if(e.key==='Enter')e.target.blur()}
+ $('minus').onclick=()=>{zoom=Math.max(.6,zoom-.2);render()};$('plus').onclick=()=>{zoom=Math.min(4,zoom+.2);render()}
+ const dots=document.querySelectorAll('.color')
+ function paint(){dots.forEach((d,i)=>d.classList.toggle('chosen',i===color))}
+ dots.forEach((d,i)=>{d.onpointerdown=e=>{e.preventDefault();color=i;paint();highlight()};d.onclick=()=>{color=i;paint();highlight()}});paint()
+ $('rectangle').onclick=()=>{area=!area;$('rectangle').classList.toggle('on',area);$('paper').classList.toggle('area',area);message(area?'Arraste sobre a área que deseja marcar.':'Selecione um texto e toque em uma cor.')}
+ go(page);message('Selecione um texto e toque em uma cor para destacar.',4500)
+ }catch(e){console.error(e);message('Não foi possível abrir o PDF.')}finally{busy=false}
+}
+function showMarks(){
+ const pop=$('popup');pop.innerHTML='<div class="top"><h2>Destaques</h2>'+btn('exit','close','Fechar')+'</div>'
+ $('exit').onclick=()=>pop.close()
+ active.marks.forEach(m=>pop.append(markRow(active,m)))
+ if(!active.marks.length)pop.insertAdjacentHTML('beforeend','<p>Selecione um trecho e toque em uma cor. Para páginas digitalizadas, use Área.</p>')
+ pop.showModal()
+}
+function go(n){active.page=Math.max(1,Math.min(active.pages,Math.round(n)||1));$('page').value=active.page;$('prev').disabled=active.page===1;$('next').disabled=active.page===active.pages;save();render()}
+function draw(){
+ const paper=$('paper');paper.querySelectorAll('i').forEach(e=>e.remove())
+ for(const m of active.marks)if(m.page===active.page)for(const [x,y,w,h] of m.rects){
+ const el=document.createElement('i');el.style.cssText='left:'+x+'%;top:'+y+'%;width:'+w+'%;height:'+h+'%;background:'+colors[m.color];paper.append(el)}
+}
+function add(text,rects){if(!rects.length)return;active.marks.push({page:active.page,text,color,rects});save();draw();message('Destaque adicionado',1500)}
+function highlight(){
+ const s=getSelection(),p=$('paper')
+ if(!s.rangeCount||s.isCollapsed||!p.contains(s.anchorNode)||!p.contains(s.focusNode))return
+ const r=p.getBoundingClientRect(),rects=[...s.getRangeAt(0).getClientRects()].filter(a=>a.width>1&&a.height>1).map(a=>[(a.left-r.left)*100/r.width,(a.top-r.top)*100/r.height,a.width*100/r.width,a.height*100/r.height])
+ add(s.toString().trim(),rects);s.removeAllRanges()
+}
+document.addEventListener('mousedown',e=>{if(e.target.closest('.color'))e.preventDefault()})
+async function render(){
+ const token=++pageToken,p=$('paper'),stage=$('stage');p.replaceChildren()
+ try{
+ const pg=await doc.getPage(active.page);if(token!==pageToken)return
+ const v=pg.getViewport({scale:Math.min(930,stage.clientWidth-16)*zoom/pg.getViewport({scale:1}).width}),ratio=Math.min(devicePixelRatio||1,2,Math.sqrt(14000000/(v.width*v.height)))
+ p.style.cssText='width:'+v.width+'px;height:'+v.height+'px;--total-scale-factor:'+v.scale
+ const canvas=document.createElement('canvas'),layer=document.createElement('div');layer.className='textLayer'
+ canvas.width=v.width*ratio;canvas.height=v.height*ratio;p.append(canvas,layer);stage.scrollTo(0,0)
+ await pg.render({canvas,viewport:v,transform:[ratio,0,0,ratio,0,0]}).promise
+ if(token!==pageToken)return;draw()
+ layer.onclick=e=>{
+ if(area||!e.target.matches('span')||!getSelection().isCollapsed)return
+ const r=document.createRange();r.selectNodeContents(e.target);getSelection().removeAllRanges();getSelection().addRange(r)
+}
+ let start,preview
+ const point=e=>{const r=p.getBoundingClientRect();return [100*(e.clientX-r.left)/r.width,100*(e.clientY-r.top)/r.height].map(n=>Math.min(100,Math.max(0,n)))}
+ p.onpointerdown=e=>{if(!area)return;p.setPointerCapture(e.pointerId);start=point(e);preview=document.createElement('i');p.append(preview)}
+ p.onpointermove=e=>{if(!start)return;let [x,y]=point(e);preview.style.cssText=`left:${Math.min(x,start[0])}%;top:${Math.min(y,start[1])}%;width:${Math.abs(x-start[0])}%;height:${Math.abs(y-start[1])}%;background:${colors[color]}`}
+ p.onpointerup=e=>{if(!start)return;p.onpointermove(e);const s=preview.style;start=null;preview.remove();if(parseFloat(s.width)>.4&&parseFloat(s.height)>.2)add('Área marcada',[[s.left,s.top,s.width,s.height].map(parseFloat)])}
+ p.onpointercancel=()=>{start=null;preview?.remove()}
+ await new pdf.TextLayer({textContentSource:pg.streamTextContent(),container:layer,viewport:v}).render()
+ }catch(e){if(token===pageToken){console.error(e);message('Falha ao exibir parte desta página.')}}}
+let resize;window.onresize=()=>{clearTimeout(resize);resize=setTimeout(()=>{if(active)render()},350)}
+window.onkeydown=e=>{if(active&&!$('popup').open&&e.target.tagName!=='INPUT'){if(e.key==='ArrowRight')$('next').click();if(e.key==='ArrowLeft')$('prev').click()}}
+try{await connect();books=await allBooks();home()}catch(e){$('home').innerHTML='<main>Não foi possível acessar sua biblioteca. <button onclick="location.reload()">Tentar novamente</button></main>'}
