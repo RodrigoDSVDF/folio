@@ -50,7 +50,47 @@ function markRow(b,m){
  row.lastChild.onclick=async()=>{if(!confirm('Excluir este destaque?'))return;b.marks=b.marks.filter(x=>x!==m);row.remove();if(active){save();render();showMarks()}else{await queue;await update(b);home()}}
  return row
 }
-const load=data=>pdf.getDocument({data,isEvalSupported:false,useSystemFonts:true}).promise
+// Ler blocos do Blob local evita copiar o arquivo inteiro ao abrir cada livro.
+const mobile=matchMedia('(pointer:coarse), (max-width:760px)').matches
+let light=false, renderTask, layerTask, previousPage, imageUrl
+async function load(file){
+ const options={isEvalSupported:false,useSystemFonts:true,isImageDecoderSupported:false,
+   isOffscreenCanvasSupported:false,useWasm:false}
+ if(file.size<4194304)return pdf.getDocument({...options,data:await file.arrayBuffer()}).promise
+ const chunk=262144
+ const range=new pdf.PDFDataRangeTransport(file.size,new Uint8Array(await file.slice(0,chunk).arrayBuffer()),true)
+ let stopped=false
+ range.abort=()=>{stopped=true}
+ range.requestDataRange=async(start,end)=>{
+   try{
+     const bytes=await file.slice(start,end).arrayBuffer()
+     if(!stopped)range.onDataRange(start,new Uint8Array(bytes))
+   }catch(error){
+     if(!stopped){message('Erro ao ler o arquivo. Reabra o livro.',6000);await task.destroy()}
+   }
+ }
+ const task=pdf.getDocument({...options,range,rangeChunkSize:chunk,disableStream:true,disableAutoFetch:true})
+ try{return await task.promise}catch(error){await task.destroy();throw error}
+}
+function releasePage(){
+ renderTask?.cancel();renderTask=null
+ layerTask?.cancel();layerTask=null
+ previousPage?.cleanup();previousPage=null
+ if(imageUrl)URL.revokeObjectURL(imageUrl)
+ imageUrl=null
+ const paper=$('paper')
+ if(paper){
+   paper.onpointerdown=paper.onpointermove=paper.onpointerup=paper.onpointercancel=null
+   const old=paper.querySelector('canvas')
+   if(old)old.width=old.height=0
+   paper.replaceChildren()
+ }
+}
+function modeLabel(){
+ $('light').textContent=light?'Modo leve ✓':'Modo leve'
+ $('light').setAttribute('aria-pressed',String(light))
+ $('light').classList.toggle('on',light)
+}
 async function upload(files){
  if(busy||active||!files.length)return
  busy=true
@@ -60,7 +100,7 @@ async function upload(files){
  try{
    message('Adicionando '+original.name+'…',120000)
    const {file,title,page,marks}=await unpack(original)
-   d=await load(await file.arrayBuffer())
+   d=await load(file)
    const b={id:crypto.randomUUID(),title:title||original.name.replace(/\.pdf$/i,''),pages:d.numPages,page:Math.min(d.numPages,Math.max(1,page||1)),marks:marks||[],time:Date.now()}
    try{
      const p=await d.getPage(1),c=document.createElement('canvas')
@@ -70,12 +110,13 @@ async function upload(files){
      await p.render({canvas:c,viewport:v}).promise
      b.cover=c.toDataURL('image/jpeg',.78)
    }catch(error){console.warn('Capa indisponível',error)}
-   await insert(b,new Blob([await file.arrayBuffer()],{type:'application/pdf'}))
+   await d.destroy();d=null
+   await insert(b,file.slice(0,file.size,'application/pdf'))
    books.unshift(b)
  }catch(e){
    const reason={PasswordException:'PDF protegido por senha',InvalidPDFException:'PDF inválido ou danificado',QuotaExceededError:'Espaço insuficiente no navegador',NotReadableError:'Baixe o arquivo no aparelho e tente novamente',SecurityError:'O navegador bloqueou o armazenamento'}[e.name]
    errors.push(original.name+' — '+(reason||e.message))
- }finally{d?.destroy()}
+ }finally{await d?.destroy()}
  }
  busy=false;tab=0;query='';home()
  if(errors.length)alert('Não foi possível importar\n'+errors.join('\n'))
@@ -85,12 +126,25 @@ $('file').onchange=e=>{upload([...e.target.files]);e.target.value=''}
 window.ondragover=e=>e.preventDefault();window.ondrop=e=>{e.preventDefault();upload([...e.dataTransfer.files])}
 async function openBook(b,page=b.page){
  if(busy)return;busy=true;message('Abrindo livro…',60000)
- try{await queue;const latest=await metadata(b.id);if(!tab)page=latest.page;Object.assign(b,latest);doc=await load(await (await getPDF(b.id)).arrayBuffer());active=b;zoom=1;area=false
+ try{await queue;const latest=await metadata(b.id);if(!tab)page=latest.page;Object.assign(b,latest);doc=await load(await getPDF(b.id));light=b.light??(mobile||b.pages>=250);active=b;zoom=1;area=false
  $('home').hidden=true;$('reader').hidden=false;$('toast').hidden=true
  $('reader').innerHTML=`<div class="top">${btn('return','back','Voltar')}<b>${esc(b.title)}</b><button id="notes">${icon('mark')} Destaques</button></div>
  <div class="palette">${colors.map((c,i)=>'<button aria-label="'+['Amarelo','Verde','Rosa','Azul'][i]+'" style="background:'+c+'" class="color"></button>').join('')}<button id="rectangle">${icon('area')} Área</button><button id="minus" aria-label="Reduzir">−</button><button id="plus" aria-label="Ampliar">+</button></div>
- <div id="stage"><div id="paper"></div></div><div class="bottom">${btn('prev','left','Anterior')}<input type="number" aria-label="Página" id="page" min="1" max="${b.pages}"> de ${b.pages}${btn('next','right','Próxima')}</div>`
- $('return').onclick=async()=>{active=null;pageToken++;doc.destroy();$('reader').replaceChildren();home();await queue}
+ <style>
+ #reader,#paper{color-scheme:only light;forced-color-adjust:none}
+ #paper{background:#fff;isolation:isolate}
+ #paper .sheet{display:block;width:100%;height:100%;pointer-events:none;user-select:none}
+ #paper .textLayer span{-webkit-text-fill-color:transparent!important;color:transparent!important;background:transparent}
+ #reader .bottom{gap:4px;padding-inline:2px;font-size:14px}
+ #reader #page{width:60px}
+ #light{font-size:13px;white-space:nowrap;padding:9px 6px}
+ #reader .top b{min-width:0}
+ #reader .palette{flex-wrap:wrap}
+ </style>
+ <div id="stage"><div id="paper"></div></div><div class="bottom">${btn('prev','left','Anterior')}<input type="number" aria-label="Página" id="page" min="1" max="${b.pages}"> de ${b.pages}${btn('next','right','Próxima')}<button id="light" title="Alternar a exibição da página como imagem">Modo leve</button></div>`
+ $('return').onclick=async()=>{active=null;pageToken++;releasePage();doc.destroy();$('reader').replaceChildren();home();await queue}
+ modeLabel()
+ $('light').onclick=()=>{light=!light;active.light=light;modeLabel();save();render()}
  $('notes').onclick=showMarks
  $('prev').onclick=()=>go(b.page-1);$('next').onclick=()=>go(b.page+1)
  $('page').onchange=e=>go(+e.target.value);$('page').onkeydown=e=>{if(e.key==='Enter')e.target.blur()}
@@ -124,15 +178,38 @@ function highlight(){
 }
 document.addEventListener('mousedown',e=>{if(e.target.closest('.color'))e.preventDefault()})
 async function render(){
- const token=++pageToken,p=$('paper'),stage=$('stage');p.replaceChildren()
+ const token=++pageToken,p=$('paper'),stage=$('stage');releasePage()
+ p.textContent='Carregando página…'
  try{
  const pg=await doc.getPage(active.page);if(token!==pageToken)return
- const v=pg.getViewport({scale:Math.min(930,stage.clientWidth-16)*zoom/pg.getViewport({scale:1}).width}),ratio=Math.min(devicePixelRatio||1,2,Math.sqrt(14000000/(v.width*v.height)))
+ previousPage=pg
+ const v=pg.getViewport({scale:Math.max(1,Math.min(930,stage.clientWidth-16))*zoom/pg.getViewport({scale:1}).width})
+ const limit=light?1750000:(mobile?3400000:8000000)
+ const ratio=Math.min(devicePixelRatio||1,2,Math.sqrt(limit/(v.width*v.height)),4096/Math.max(v.width,v.height))
  p.style.cssText='width:'+v.width+'px;height:'+v.height+'px;--total-scale-factor:'+v.scale
  const canvas=document.createElement('canvas'),layer=document.createElement('div');layer.className='textLayer'
- canvas.width=v.width*ratio;canvas.height=v.height*ratio;p.append(canvas,layer);stage.scrollTo(0,0)
- await pg.render({canvas,viewport:v,transform:[ratio,0,0,ratio,0,0]}).promise
- if(token!==pageToken)return;draw()
+ canvas.width=Math.max(1,Math.round(v.width*ratio));canvas.height=Math.max(1,Math.round(v.height*ratio))
+ const ctx=canvas.getContext('2d',{alpha:false,willReadFrequently:light})
+ ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height)
+ stage.scrollTo(0,0)
+ renderTask=pg.render({canvas,canvasContext:ctx,viewport:v,transform:[ratio,0,0,ratio,0,0],background:'white'})
+ await renderTask.promise
+ if(token!==pageToken)return
+ renderTask=null
+ let surface=canvas
+ if(light){
+   const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.94))
+   if(token!==pageToken)return
+   if(blob){
+     imageUrl=URL.createObjectURL(blob)
+     const img=new Image();img.className='sheet';img.alt='Página '+active.page;img.src=imageUrl
+     await img.decode()
+     if(token!==pageToken)return
+     surface=img;canvas.width=canvas.height=0
+   }
+ }
+ p.replaceChildren(surface,layer)
+ draw()
  layer.onclick=e=>{
  if(area||!e.target.matches('span')||!getSelection().isCollapsed)return
  const r=document.createRange();r.selectNodeContents(e.target);getSelection().removeAllRanges();getSelection().addRange(r)
@@ -143,8 +220,17 @@ async function render(){
  p.onpointermove=e=>{if(!start)return;let [x,y]=point(e);preview.style.cssText=`left:${Math.min(x,start[0])}%;top:${Math.min(y,start[1])}%;width:${Math.abs(x-start[0])}%;height:${Math.abs(y-start[1])}%;background:${colors[color]}`}
  p.onpointerup=e=>{if(!start)return;p.onpointermove(e);const s=preview.style;start=null;preview.remove();if(parseFloat(s.width)>.4&&parseFloat(s.height)>.2)add('Área marcada',[[s.left,s.top,s.width,s.height].map(parseFloat)])}
  p.onpointercancel=()=>{start=null;preview?.remove()}
- await new pdf.TextLayer({textContentSource:pg.streamTextContent(),container:layer,viewport:v}).render()
- }catch(e){if(token===pageToken){console.error(e);message('Falha ao exibir parte desta página.')}}}
-let resize;window.onresize=()=>{clearTimeout(resize);resize=setTimeout(()=>{if(active)render()},350)}
+ layerTask=new pdf.TextLayer({textContentSource:pg.streamTextContent(),container:layer,viewport:v})
+ try{await layerTask.render()}catch(e){if(token===pageToken)message('Para marcar esta página, use Área.')}
+ if(token===pageToken){layerTask=null;pg.cleanup()}
+ }catch(e){
+   if(token!==pageToken)return
+   console.error(e)
+   if(!light){light=true;modeLabel();return render()}
+   p.innerHTML='<button id="again">Não foi possível mostrar a página. Tentar novamente</button>'
+   $('again').onclick=render
+ }
+}
+let resize,screenWidth=innerWidth;window.onresize=()=>{if(innerWidth===screenWidth)return;screenWidth=innerWidth;clearTimeout(resize);resize=setTimeout(()=>{if(active)render()},350)}
 window.onkeydown=e=>{if(active&&!$('popup').open&&e.target.tagName!=='INPUT'){if(e.key==='ArrowRight')$('next').click();if(e.key==='ArrowLeft')$('prev').click()}}
 try{await connect();books=await allBooks();home()}catch(e){$('home').innerHTML='<main>Não foi possível acessar sua biblioteca. <button onclick="location.reload()">Tentar novamente</button></main>'}
