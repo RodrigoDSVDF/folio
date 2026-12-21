@@ -6,20 +6,37 @@ const paths={book:'M12 6Q7 2 2 4V19Q7 17 12 21Q17 17 22 19V4Q17 2 12 6V21',lib:'
 const icon=n=>'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="'+paths[n]+'"/></svg>'
 const btn=(id,i,label,cls='')=>'<button class="'+cls+'" id="'+id+'" aria-label="'+label+'" title="'+label+'">'+icon(i)+'</button>'
 let books=[],active,doc,pageToken=0,zoom=1,color=0,area=false,tab=0,list=false,query='',timer,queue=Promise.resolve(),busy=false
+const cloud=false
+const cloudURL='https://leitor-folio-rsp-6e912.finepenny128.chatgpt.site/'
 const colors=['#ffdc33','#71df97','#ff95b3','#79c8ff']
 $('app').innerHTML='<div id="home"></div><div id="reader" hidden></div><input id="file" type="file" multiple accept=".pdf,application/pdf,.folio,application/octet-stream" hidden><dialog id="popup"></dialog><div role="status" id="toast" hidden></div>'
 function message(t,ms=3600){clearTimeout(timer);$('toast').textContent=t;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,ms)}
+let syncGeneration=0
+window.addEventListener('transfer',e=>message(e.detail,10000))
 function save(){
+ const generation=++syncGeneration
+ if(cloud&&$('saveStatus'))$('saveStatus').textContent='Salvando…'
  active.time=Date.now()
  const data=structuredClone(active)
- queue=queue.then(()=>update(data)).catch(()=>message('Falha ao salvar. Confira o espaço disponível e tente novamente.',8000))
+ queue=queue.then(()=>update(data)).then(()=>{
+   if(generation===syncGeneration&&$('saveStatus'))$('saveStatus').textContent='Salvo na nuvem'
+ }).catch(e=>{
+   if($('saveStatus'))$('saveStatus').textContent='Não salvo'
+   message(e.message||'Falha ao salvar.',9000)
+ })
 }
 function home(){
  $('reader').hidden=true;$('home').hidden=false
  books.sort((a,b)=>b.time-a.time)
- $('home').innerHTML=`<header><div class="bar"><strong>${icon('book')}Fólio</strong><nav><button id="lib" class="${tab?'':'current'}">${icon('lib')}Biblioteca</button><button id="marks" class="${tab?'current':''}">${icon('mark')}Destaques</button></nav><span class="avatar">RP</span></div></header>
- <main><section class="hero"><h1>${tab?'Meus destaques':'Minha biblioteca'}</h1><p>${tab?'Releia os trechos que você marcou.':'Seus livros, suas leituras, no seu ritmo.'}</p><button class="primary" id="upload">${icon('add')}Adicionar PDF</button></section>
- <div class="tools"><h2>${tab?'Trechos salvos':'Meus livros'} <small>${tab?books.reduce((n,b)=>n+b.marks.length,0):books.length}</small></h2><label>${icon('search')}<input type="search" value="${esc(query)}" id="search" placeholder="Buscar ${tab?'destaques':'livros'}..." aria-label="Pesquisar"></label>${tab?'':'<div class="switch">'+btn('grid','grid','Grade',list?'':'on')+btn('list','list','Lista',list?'on':'')+'</div>'}</div><div id="results"></div><p class="local">Livros salvos neste navegador. Use a seta de download no livro para salvar uma cópia com os destaques. Restaure o arquivo .folio em <button id="restore">Importar cópia</button>.</p></main>`
+ $('home').innerHTML=`<style>
+ .cloudBox{display:flex;align-items:center;justify-content:space-between;padding:14px 18px;margin-bottom:18px;background:#eaf1eb;border:1px solid #d6e3d9;border-radius:15px;gap:14px}
+ .cloudBox small{display:block;background:none;height:auto;border-radius:0;margin:4px 0 0;color:#466354;font-size:14px;line-height:1.45}
+ .cloudBox a,.cloudBox button{padding:11px 15px;color:white;background:#205641;border-radius:10px;font-size:14px;white-space:nowrap;text-decoration:none}
+ @media(max-width:650px){.cloudBox{flex-wrap:wrap;gap:8px}.cloudBox a{text-align:center;width:100%}main{padding-top:12px}}
+ </style><header><div class="bar"><strong>${icon('book')}Fólio</strong><nav><button id="lib" class="${tab?'':'current'}">${icon('lib')}Biblioteca</button><button id="marks" class="${tab?'current':''}">${icon('mark')}Destaques</button></nav><span class="avatar">RP</span></div></header>
+ <main><div class="cloudBox">${cloud?'<div><b>Minha nuvem privada</b><small>Livros, marcações e página de leitura salvos na sua conta.</small></div><button id="refresh">Atualizar</button>':'<div><b>Biblioteca deste navegador</b><small>Para ler em outros aparelhos, use a nuvem. Para transferir um livro, baixe a cópia .folio pela seta na capa e importe na nuvem.</small></div><a href="'+cloudURL+'">Abrir nuvem privada ↗</a>'}</div><section class="hero"><h1>${tab?'Meus destaques':'Minha biblioteca'}</h1><p>${tab?'Releia os trechos que você marcou.':'Seus livros, suas leituras, no seu ritmo.'}</p><button class="primary" id="upload">${icon('add')}Adicionar PDF</button></section>
+ <div class="tools"><h2>${tab?'Trechos salvos':'Meus livros'} <small>${tab?books.reduce((n,b)=>n+b.marks.length,0):books.length}</small></h2><label>${icon('search')}<input type="search" value="${esc(query)}" id="search" placeholder="Buscar ${tab?'destaques':'livros'}..." aria-label="Pesquisar"></label>${tab?'':'<div class="switch">'+btn('grid','grid','Grade',list?'':'on')+btn('list','list','Lista',list?'on':'')+'</div>'}</div><div id="results"></div><p class="local">${cloud?'Para trazer os livros do seu navegador, selecione a cópia .folio em':'Use a seta na capa para baixar o livro com os destaques. Para restaurar, use'} <button id="restore">Importar cópia</button>.</p></main>`
+ if(cloud)$('refresh').onclick=async()=>{if(!busy){await queue;location.reload()}}
  $('restore').onclick=$('upload').onclick=()=>$('file').click()
  $('lib').onclick=()=>{tab=0;query='';home()};$('marks').onclick=()=>{tab=1;query='';home()}
  $('search').oninput=e=>{query=e.target.value;results()}
@@ -35,8 +52,8 @@ function results(){
  const item=document.createElement('article')
  item.innerHTML=`<button class="card"><img alt="" src="${b.cover||'./paisagem.svg'}"><div><b>${esc(b.title)}</b><p>Pág. ${b.page} de ${b.pages}</p><progress value="${b.page}" max="${b.pages}"></progress></div></button><button class="backup" title="Salvar cópia com destaques" aria-label="Salvar cópia com destaques">${icon('up')}</button><button class="remove"  title="Excluir livro" aria-label="Excluir livro">${icon('trash')}</button>`
  item.firstChild.onclick=()=>openBook(b)
- item.querySelector('.backup').onclick=async()=>{await queue;await backup(b)}
- item.lastChild.onclick=async()=>{if(confirm('Excluir “'+b.title+'” e seus destaques?')){await queue;await remove(b.id);books=books.filter(v=>v!==b);home()}}
+ item.querySelector('.backup').onclick=async()=>{await queue;try{await backup(b);message(cloud?'Cópia preparada.':'Cópia preparada. Use Importar cópia na nuvem privada.',6000)}catch(e){message(e.message,6500)}}
+ item.lastChild.onclick=async()=>{if(confirm('Excluir “'+b.title+'” e seus destaques'+(cloud?' da nuvem em todos os aparelhos?':' deste navegador?'))){await queue;try{await remove(b.id)}catch(e){message(e.message,8000);return}books=books.filter(v=>v!==b);home()}}
  box.append(item)
  }
  if(!box.childElementCount){box.className='empty'
@@ -181,8 +198,8 @@ async function upload(files){
  }finally{await d?.destroy()}
  }
  busy=false;tab=0;query='';home()
- if(errors.length)alert('Não foi possível importar\n'+errors.join('\n'))
- else message('Importação concluída.')
+ $('toast').hidden=true;if(errors.length)alert('Não foi possível importar\n'+errors.join('\n'))
+ else message(cloud?'Salvo na nuvem privada.':'Salvo neste navegador.')
 }
 $('file').onchange=e=>{upload([...e.target.files]);e.target.value=''}
 window.ondragover=e=>e.preventDefault();window.ondrop=e=>{e.preventDefault();upload([...e.dataTransfer.files])}
@@ -190,8 +207,8 @@ async function openBook(b,page=b.page,forceText){
  if(busy)return;busy=true;message('Abrindo livro…',60000)
  try{await queue;const latest=await metadata(b.id);if(!tab)page=latest.page;Object.assign(b,latest);doc=await load(await getPDF(b.id));light=true;readingText=forceText??b.textMode??(mobile||b.pages>=250);fontSize=b.fontSize||20;active=b;zoom=1;area=false
  $('home').hidden=true;$('reader').hidden=false;$('toast').hidden=true
- $('reader').innerHTML=`<div class="top">${btn('return','back','Voltar')}<b>${esc(b.title)}</b><button id="notes">${icon('mark')} Destaques</button></div>
- <div class="views"><button id="textMode">Texto</button><button id="original">Página original</button><button id="download">Baixar PDF</button></div>
+ $('reader').innerHTML=`<div class="top">${btn('return','back','Voltar')}<b>${esc(b.title)}${cloud?'<span id="saveStatus" role="status">Nuvem</span>':''}</b><button id="notes">${icon('mark')} Destaques</button></div>
+ <div class="views"><button id="textMode">Texto</button><button id="original">Página original</button><button id="fit">Ajustar</button><button id="download">Baixar PDF</button></div>
  <div class="palette">${colors.map((c,i)=>'<button aria-label="'+['Amarelo','Verde','Rosa','Azul'][i]+'" style="background:'+c+'" class="color"></button>').join('')}<button id="rectangle">${icon('area')} Área</button><button id="minus" aria-label="Reduzir">−</button><button id="plus" aria-label="Ampliar">+</button></div>
  <style>
  #reader,#paper{color-scheme:only light;forced-color-adjust:none}
@@ -231,10 +248,36 @@ async function openBook(b,page=b.page,forceText){
  }
  @media(max-width:355px){#reader .bottom button svg{display:none}#reader .palette{gap:6px}}
  @media(max-height:500px){#reader .top,#reader .palette,#reader .views,#reader .bottom{padding:1px 4px}#reader .bottom button{min-height:34px;padding:6px}}
+ #reader:not([hidden]){grid-template-columns:minmax(0,1fr);width:100%;height:100dvh;inset:0;min-width:0;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+ #reader>*{min-width:0;max-width:100%;box-sizing:border-box}
+ #reader #stage{width:100%;max-width:100%;overflow:auto;display:block;touch-action:pan-x pan-y pinch-zoom;padding:8px 0 20px;scroll-padding:8px}
+ #paper.prose{box-sizing:border-box;width:100%;max-width:760px;min-width:0;padding:clamp(13px,4.3vw,42px);overflow:visible;white-space:normal;word-break:normal;overflow-wrap:anywhere;hyphens:auto;text-align:left}
+ .passage{max-width:100%;min-width:0;white-space:pre-line;word-break:normal;overflow-wrap:anywhere;hyphens:auto;line-height:1.58;text-align:start}
+ #paper:not(.prose):not(.area),#paper:not(.area) .textLayer{touch-action:pan-x pan-y pinch-zoom}
+ #paper.area{touch-action:none}
+ #saveStatus{display:block;color:#40634f;font:12px Arial;margin-top:3px}
+ #reader .views{gap:3px;flex-wrap:wrap}
+ #reader .views button{padding:8px 9px;font-size:14px}
+ #reader #fit{border:1px solid #80a393}
+ #reader .bottom{flex-wrap:wrap}
+ @media(max-width:430px){#reader .views button{padding:8px 6px;font-size:13px}#reader .palette{gap:7px}#reader .top button{font-size:13px}}
+ @media(max-width:340px){#reader .views button{padding:8px 4px;font-size:12px}#reader .palette{gap:4px}}
  </style>
  <div id="stage"><div id="paper"></div></div><div class="bottom"><button id="prev">${icon("left")}Anterior</button><input type="number" aria-label="Página" id="page" min="1" max="${b.pages}"> de ${b.pages}<button id="next">Próxima${icon("right")}</button></div>`
- $('return').onclick=async()=>{active=null;pageToken++;releasePage();doc.destroy();$('reader').replaceChildren();home();await queue}
+ $('return').onclick=async()=>{active=null;pageToken++;releasePage();doc.destroy();$('reader').replaceChildren();await queue;if(cloud){try{books=await allBooks()}catch{message('Sem conexão. Confira o que foi salvo.',6000)}}home()}
  controls()
+ $('fit').onclick=()=>{
+   const stage=$('stage')
+   if($('paper').classList.contains('prose')){
+     const ratio=stage.scrollTop/Math.max(1,stage.scrollHeight-stage.clientHeight)
+     fontSize=18;active.fontSize=18;$('paper').style.fontSize='18px'
+     stage.scrollTop=ratio*Math.max(0,stage.scrollHeight-stage.clientHeight)
+     stage.scrollLeft=0;save()
+   }else{
+     if(area)$('rectangle').click()
+     zoom=1;render()
+   }
+ }
  $('textMode').onclick=()=>switchView(true)
  $('original').onclick=()=>switchView(false)
  $('download').onclick=async()=>{
@@ -247,9 +290,13 @@ async function openBook(b,page=b.page,forceText){
  $('page').onchange=e=>go(+e.target.value);$('page').onkeydown=e=>{if(e.key==='Enter')e.target.blur()}
  function changeSize(step){
    if(readingText&&$('paper').classList.contains('prose')){
-     fontSize=Math.max(15,Math.min(40,fontSize+step*2));b.fontSize=fontSize
-     $('paper').style.fontSize=fontSize+'px';save()
-   }else{zoom=Math.min(4,Math.max(.6,zoom+step*.25));render()}
+     const stage=$('stage'),ratio=stage.scrollTop/Math.max(1,stage.scrollHeight-stage.clientHeight)
+     fontSize=Math.max(13,Math.min(40,fontSize+step*2));b.fontSize=fontSize
+     $('paper').style.fontSize=fontSize+'px';stage.scrollTop=ratio*Math.max(0,stage.scrollHeight-stage.clientHeight);save()
+   }else{
+     const st=$('stage'),x=(st.scrollLeft+st.clientWidth/2)/st.scrollWidth,y=(st.scrollTop+st.clientHeight/2)/st.scrollHeight
+     zoom=Math.min(4,Math.max(.5,zoom+step*.25));render({x,y})
+   }
  }
  $('minus').onclick=()=>changeSize(-1);$('plus').onclick=()=>changeSize(1)
  const dots=document.querySelectorAll('.color')
@@ -257,7 +304,7 @@ async function openBook(b,page=b.page,forceText){
  dots.forEach((d,i)=>{d.onpointerdown=e=>{e.preventDefault();color=i;paint();highlight()};d.onclick=()=>{color=i;paint();highlight()}});paint()
  $('rectangle').onclick=()=>{area=!area;$('rectangle').classList.toggle('on',area);$('paper').classList.toggle('area',area);message(area?'Arraste sobre a área que deseja marcar.':'Selecione um texto e toque em uma cor.')}
  go(page)
- }catch(e){console.error(e);message('Não foi possível abrir o PDF.')}finally{busy=false}
+ }catch(e){console.error(e);message('Não foi possível abrir o PDF. '+e.message,8000)}finally{busy=false}
 }
 function showMarks(){
  const pop=$('popup');pop.innerHTML='<div class="top"><h2>Destaques</h2>'+btn('exit','close','Fechar')+'</div>'
@@ -281,7 +328,7 @@ function highlight(){
  add(s.toString().trim(),rects);s.removeAllRanges()
 }
 document.addEventListener('mousedown',e=>{if(e.target.closest('.color'))e.preventDefault()})
-async function render(){
+async function render(anchor){
  const token=++pageToken,p=$('paper'),stage=$('stage');releasePage()
  p.classList.remove('prose');p.style.cssText='padding:18px;text-align:center'
  stage.scrollTop=0;stage.scrollLeft=0
@@ -314,7 +361,9 @@ async function render(){
  canvas.width=Math.max(1,Math.round(v.width*ratio));canvas.height=Math.max(1,Math.round(v.height*ratio))
  const ctx=canvas.getContext('2d',{alpha:false,willReadFrequently:light})
  ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height)
- stage.scrollTo(0,0)
+ if(anchor){
+   stage.scrollTo(stage.scrollWidth*anchor.x-stage.clientWidth/2,stage.scrollHeight*anchor.y-stage.clientHeight/2)
+ }else stage.scrollTo(0,0)
  renderTask=pg.render({canvas,canvasContext:ctx,viewport:v,transform:[ratio,0,0,ratio,0,0],background:'white'})
  await renderTask.promise
  if(token!==pageToken)return
@@ -338,11 +387,20 @@ async function render(){
  const r=document.createRange();r.selectNodeContents(e.target);getSelection().removeAllRanges();getSelection().addRange(r)
 }
  let start,preview
+ let drag
+ p.onpointerdown=null
  const point=e=>{const r=p.getBoundingClientRect();return [100*(e.clientX-r.left)/r.width,100*(e.clientY-r.top)/r.height].map(n=>Math.min(100,Math.max(0,n)))}
- p.onpointerdown=e=>{if(!area)return;p.setPointerCapture(e.pointerId);start=point(e);preview=document.createElement('i');p.append(preview)}
- p.onpointermove=e=>{if(!start)return;let [x,y]=point(e);preview.style.cssText=`left:${Math.min(x,start[0])}%;top:${Math.min(y,start[1])}%;width:${Math.abs(x-start[0])}%;height:${Math.abs(y-start[1])}%;background:${colors[color]}`}
- p.onpointerup=e=>{if(!start)return;p.onpointermove(e);const s=preview.style;start=null;preview.remove();if(parseFloat(s.width)>.4&&parseFloat(s.height)>.2)add('Área marcada',[[s.left,s.top,s.width,s.height].map(parseFloat)])}
- p.onpointercancel=()=>{start=null;preview?.remove()}
+ p.onpointerdown=e=>{
+ if(!area){
+   if(e.pointerType==='mouse'&&zoom>1&&!e.target.closest('span')){
+     drag=[e.clientX,e.clientY,stage.scrollLeft,stage.scrollTop];p.setPointerCapture(e.pointerId)
+   }
+   return
+ }
+ p.setPointerCapture(e.pointerId);start=point(e);preview=document.createElement('i');p.append(preview)}
+ p.onpointermove=e=>{if(drag){stage.scrollTo(drag[2]+drag[0]-e.clientX,drag[3]+drag[1]-e.clientY);return}if(!start)return;let [x,y]=point(e);preview.style.cssText=`left:${Math.min(x,start[0])}%;top:${Math.min(y,start[1])}%;width:${Math.abs(x-start[0])}%;height:${Math.abs(y-start[1])}%;background:${colors[color]}`}
+ p.onpointerup=e=>{drag=null;if(!start)return;p.onpointermove(e);const s=preview.style;start=null;preview.remove();if(parseFloat(s.width)>.4&&parseFloat(s.height)>.2)add('Área marcada',[[s.left,s.top,s.width,s.height].map(parseFloat)])}
+ p.onpointercancel=()=>{drag=null;start=null;preview?.remove()}
  layerTask=new pdf.TextLayer({textContentSource:pg.streamTextContent(),container:layer,viewport:v})
  try{await layerTask.render()}catch(e){if(token===pageToken)message('Para marcar esta página, use Área.')}
  if(token===pageToken){layerTask=null;pg.cleanup()}
@@ -354,6 +412,7 @@ async function render(){
    $('again').onclick=render
  }
 }
-let resize,screenWidth=innerWidth;window.onresize=()=>{if(innerWidth===screenWidth)return;screenWidth=innerWidth;clearTimeout(resize);resize=setTimeout(()=>{if(active)render()},350)}
+let resize,screenWidth=innerWidth;window.onresize=()=>{if(innerWidth===screenWidth)return;screenWidth=innerWidth;clearTimeout(resize);resize=setTimeout(()=>{if(active){const st=$('stage');if(!$('paper').classList.contains('prose')){zoom=1;render({x:.5,y:(st.scrollTop+st.clientHeight/2)/st.scrollHeight})}}},350)}
 window.onkeydown=e=>{if(active&&!$('popup').open&&e.target.tagName!=='INPUT'){if(e.key==='ArrowRight'||e.key==='PageDown')$('next').click();if(e.key==='ArrowLeft'||e.key==='PageUp')$('prev').click()}}
+$('home').innerHTML='<main>Abrindo biblioteca…</main>'
 try{await connect();books=await allBooks();home()}catch(e){$('home').innerHTML='<main>Não foi possível acessar sua biblioteca. <button onclick="location.reload()">Tentar novamente</button></main>'}
