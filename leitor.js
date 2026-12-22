@@ -116,6 +116,7 @@ function releasePage(){
 let marking=false,firstWord=null
 function endMarking(){
  marking=false;firstWord=null;area=false
+ if($('quickPen')){$('quickPen').setAttribute('aria-pressed','false');$('quickPen').setAttribute('aria-label','Marcar');$('quickPen').innerHTML=icon('mark')}
  const p=$('paper')
  if(p)p.classList.remove('area','marking')
  const button=$('pen')
@@ -126,6 +127,7 @@ function startMarking(){
  if(!p)return
  if(p.querySelector('.coverThumb'))return message('Avance até uma página com texto.')
  marking=true;firstWord=null
+ $('quickPen').setAttribute('aria-pressed','true');$('quickPen').setAttribute('aria-label','Cancelar marcação');$('quickPen').innerHTML=icon('close')
  $('pen').classList.add('on');$('pen').textContent='Cancelar';$('pen').setAttribute('aria-pressed','true')
  if(p.querySelector('.passage')){
    p.classList.add('marking')
@@ -335,8 +337,64 @@ async function openBook(b,page=b.page,forceText){
  .passage [data-start]{padding:3px 0}
  #paper .passage mark{border-radius:3px}
  @media(max-width:390px){#reader .palette{gap:7px}#reader #minus,#reader #plus{padding:4px 7px}#reader .color{width:26px;height:26px}#pen{font-size:13px;padding:9px 7px}}
+ #reader .compact{display:none}
+ @media (max-width:760px),(pointer:coarse){
+ #reader:not([hidden]){grid-template-rows:minmax(0,1fr) auto auto auto auto;padding-top:env(safe-area-inset-top);background:#fffefa}
+ #reader #stage{grid-row:1;background:#fff;padding:0 0 12px}
+ #reader #paper.prose{box-shadow:none;padding:18px clamp(16px,5vw,38px) 30px}
+ #reader .top{grid-row:2;border-top:1px solid #ddd}
+ #reader .views{grid-row:3}
+ #reader .palette{grid-row:4;padding-block:6px}
+ #reader .bottom{grid-row:5;flex-wrap:nowrap;justify-content:space-evenly;gap:0;padding:2px 3px max(2px,env(safe-area-inset-bottom));background:#fffefa;font-size:13px;box-shadow:0 -2px 10px #16342708}
+ #reader .compact{display:inline-flex}
+ #reader .bottom button{display:inline-flex;flex:0 0 clamp(38px,11.8vw,48px);padding:0;background:none;color:#214c3e;font-size:20px;font-weight:400;min-height:44px}
+ #reader .bottom button svg{display:block;width:22px;height:22px}
+ #reader .bottom #prev,#reader .bottom #next{font-size:0;gap:0}
+ #reader .bottom #page{width:clamp(44px,13vw,60px);border:0;border-radius:6px;background:#edf2ed;font-size:16px;padding:7px 0}
+ #reader .bottom #settings{font:22px Georgia}
+ #reader .bottom button[aria-expanded=true],#reader .bottom #quickPen[aria-pressed=true]{background:#205641;color:white}
+ #reader:not(.options) :is(.top,.views),#reader:not(.options):not(:has(#pen.on)) .palette,#reader.focused .bottom,#reader .top #return,#reader .palette #pen,#reader.options .color,#reader:not(.options) :is(#minus,#plus){display:none}
+ #reader .palette .color{width:32px;height:32px;margin:2px 5px}
+ #reader #minus,#reader #plus{width:54px;height:40px;background:#edf2ed}
+ #reader .views button,#reader .top button{min-height:40px}
+ #reader .top b{text-align:left;padding-left:7px}
+ #reader #quickPen:after{content:'';position:absolute;bottom:3px;width:18px;height:3px;border-radius:2px;background:var(--ink)}
+ #reader #quickPen{position:relative}
+ #reader:has(#pen.on)~#toast{bottom:calc(108px + env(safe-area-inset-bottom))}
+ }
  </style>
- <div id="stage"><div id="paper"></div></div><div class="bottom"><button id="prev">${icon("left")}Anterior</button><input type="number" aria-label="Página" id="page" min="1" max="${b.pages}"> de ${b.pages}<button id="next">Próxima${icon("right")}</button></div>`
+ <div id="stage"><div id="paper"></div></div><div class="bottom">${btn("leave","back","Biblioteca","compact")}<button id="prev" aria-label="Anterior">${icon("left")}Anterior</button><input type="number" aria-label="Página" id="page" min="1" max="${b.pages}"> de ${b.pages}<button id="next" aria-label="Próxima">Próxima${icon("right")}</button><button class="compact" id="quickPen" aria-label="Marcar" aria-pressed="false">${icon('mark')}</button><button class="compact" aria-label="Opções de leitura" aria-expanded="false" id="settings">Aa</button></div>`
+ const reader=$('reader'),compact=matchMedia('(max-width:760px),(pointer:coarse)')
+ reader.classList.remove('options','focused')
+ function options(open){
+   reader.classList.toggle('options',open)
+   $('settings').setAttribute('aria-expanded',String(open))
+ }
+ $('leave').onclick=()=>$('return').click()
+ $('settings').onclick=()=>{
+   if(marking)$('pen').click()
+   options(!reader.classList.contains('options'))
+ }
+ $('quickPen').onpointerdown=e=>e.preventDefault()
+ $('quickPen').onclick=()=>{options(false);$('pen').click()}
+ reader.querySelector('.views').onclick=e=>{if(e.target.closest('button'))options(false)}
+ $('notes').addEventListener('click',()=>options(false))
+ for(const id of ['prev','next'])$(id).addEventListener('click',()=>options(false))
+ let touch
+ $('stage').addEventListener('pointerdown',e=>{
+   touch=e.isPrimary&&!marking&&e.button===0?[e.clientX,e.clientY,Date.now()]:null
+ },true)
+ $('stage').onclick=e=>{
+   if(!compact.matches||!touch||marking||!getSelection().isCollapsed||e.target.closest('button,a,input,mark'))return
+   const [x,y,t]=touch;touch=null
+   if(Date.now()-t>400||Math.hypot(x-e.clientX,y-e.clientY)>9)return
+   if(reader.classList.contains('options'))options(false)
+   else reader.classList.toggle('focused')
+ }
+ if(compact.matches&&!sessionStorage.getItem('folio-tip7')){
+   message('Toque na página para ocultar ou mostrar a barra.',3200)
+   sessionStorage.setItem('folio-tip7','1')
+ }
  $('return').onclick=async()=>{active=null;pageToken++;releasePage();doc.destroy();$('reader').replaceChildren();await queue;if(cloud){try{books=await allBooks()}catch{message('Sem conexão. Confira o que foi salvo.',6000)}}home()}
  controls()
  $('fit').onclick=()=>{
@@ -373,7 +431,7 @@ async function openBook(b,page=b.page,forceText){
  }
  $('minus').onclick=()=>changeSize(-1);$('plus').onclick=()=>changeSize(1)
  const dots=document.querySelectorAll('.color')
- function paint(){dots.forEach((d,i)=>d.classList.toggle('chosen',i===color))}
+ function paint(){$("quickPen").style.setProperty("--ink",colors[color]);dots.forEach((d,i)=>d.classList.toggle('chosen',i===color))}
  dots.forEach((d,i)=>{
    d.onpointerdown=e=>{e.preventDefault()}
    d.onclick=()=>{
@@ -473,7 +531,7 @@ async function render(anchor){
  p.replaceChildren(surface,layer)
  draw()
  layer.onclick=e=>{
- if(area||!e.target.matches('span')||!getSelection().isCollapsed)return
+ if(mobile||area||!e.target.matches('span')||!getSelection().isCollapsed)return
  const r=document.createRange();r.selectNodeContents(e.target);getSelection().removeAllRanges();getSelection().addRange(r)
 }
  let start,preview
