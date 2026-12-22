@@ -1,4 +1,4 @@
-import {connect,allBooks,metadata,getPDF,update,insert,remove,backup,unpack} from './storage.js'
+import {migrate,localBooks,logout,connect,allBooks,metadata,getPDF,update,insert,remove,backup,unpack} from './nuvem.js?v=6'
 import * as pdf from './pdf.min.mjs'
 pdf.GlobalWorkerOptions.workerSrc='./pdf.worker.min.mjs'
 const $=id=>document.getElementById(id), esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
@@ -6,8 +6,8 @@ const paths={book:'M12 6Q7 2 2 4V19Q7 17 12 21Q17 17 22 19V4Q17 2 12 6V21',lib:'
 const icon=n=>'<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"><path d="'+paths[n]+'"/></svg>'
 const btn=(id,i,label,cls='')=>'<button class="'+cls+'" id="'+id+'" aria-label="'+label+'" title="'+label+'">'+icon(i)+'</button>'
 let books=[],active,doc,pageToken=0,zoom=1,color=0,area=false,tab=0,list=false,query='',timer,queue=Promise.resolve(),busy=false
-const cloud=false
-const cloudURL='https://leitor-folio-rsp-6e912.finepenny128.chatgpt.site/'
+const cloud=true
+let pending=[]
 const colors=['#ffdc33','#71df97','#ff95b3','#79c8ff']
 $('app').innerHTML='<div id="home"></div><div id="reader" hidden></div><input id="file" type="file" multiple accept=".pdf,application/pdf,.folio,application/octet-stream" hidden><dialog id="popup"></dialog><div role="status" id="toast" hidden></div>'
 function message(t,ms=3600){clearTimeout(timer);$('toast').textContent=t;$('toast').hidden=false;timer=setTimeout(()=>$('toast').hidden=true,ms)}
@@ -34,8 +34,18 @@ function home(){
  .cloudBox a,.cloudBox button{padding:11px 15px;color:white;background:#205641;border-radius:10px;font-size:14px;white-space:nowrap;text-decoration:none}
  @media(max-width:650px){.cloudBox{flex-wrap:wrap;gap:8px}.cloudBox a{text-align:center;width:100%}main{padding-top:12px}}
  </style><header><div class="bar"><strong>${icon('book')}Fólio</strong><nav><button id="lib" class="${tab?'':'current'}">${icon('lib')}Biblioteca</button><button id="marks" class="${tab?'current':''}">${icon('mark')}Destaques</button></nav><span class="avatar">RP</span></div></header>
- <main><div class="cloudBox">${cloud?'<div><b>Minha nuvem privada</b><small>Livros, marcações e página de leitura salvos na sua conta.</small></div><button id="refresh">Atualizar</button>':'<div><b>Biblioteca deste navegador</b><small>Para ler em outros aparelhos, use a nuvem. Para transferir um livro, baixe a cópia .folio pela seta na capa e importe na nuvem.</small></div><a href="'+cloudURL+'">Abrir nuvem privada ↗</a>'}</div><section class="hero"><h1>${tab?'Meus destaques':'Minha biblioteca'}</h1><p>${tab?'Releia os trechos que você marcou.':'Seus livros, suas leituras, no seu ritmo.'}</p><button class="primary" id="upload">${icon('add')}Adicionar PDF</button></section>
+ <main><div class="cloudBox"><div><b>Nuvem do Fólio</b><small>Seus livros, destaques e última página ficam salvos na sua biblioteca.</small></div><button id="refresh">Atualizar</button><button id="exitCloud">Sair</button></div>${pending.length?'<div class="cloudBox"><div><b>Livros neste aparelho ('+pending.length+')</b><small>Envie seus PDFs e marcações anteriores para ler em outros aparelhos. As cópias locais serão mantidas.</small></div><button id="migrate">Sincronizar livros</button></div>':''}<section class="hero"><h1>${tab?'Meus destaques':'Minha biblioteca'}</h1><p>${tab?'Releia os trechos que você marcou.':'Seus livros, suas leituras, no seu ritmo.'}</p><button class="primary" id="upload">${icon('add')}Adicionar PDF</button></section>
  <div class="tools"><h2>${tab?'Trechos salvos':'Meus livros'} <small>${tab?books.reduce((n,b)=>n+b.marks.length,0):books.length}</small></h2><label>${icon('search')}<input type="search" value="${esc(query)}" id="search" placeholder="Buscar ${tab?'destaques':'livros'}..." aria-label="Pesquisar"></label>${tab?'':'<div class="switch">'+btn('grid','grid','Grade',list?'':'on')+btn('list','list','Lista',list?'on':'')+'</div>'}</div><div id="results"></div><p class="local">${cloud?'Para trazer os livros do seu navegador, selecione a cópia .folio em':'Use a seta na capa para baixar o livro com os destaques. Para restaurar, use'} <button id="restore">Importar cópia</button>.</p></main>`
+ $('exitCloud').onclick=async()=>{if(busy)return message('Aguarde o envio terminar.');await queue;logout()}
+ if($('migrate'))$('migrate').onclick=async()=>{
+   if(busy)return
+   busy=true
+   try{
+     for(const b of pending)await migrate(b)
+     message('Biblioteca sincronizada.')
+   }catch(e){message(e.message,8000)}
+   finally{busy=false;books=await allBooks();pending=await localBooks();home()}
+ }
  if(cloud)$('refresh').onclick=async()=>{if(!busy){await queue;location.reload()}}
  $('restore').onclick=$('upload').onclick=()=>$('file').click()
  $('lib').onclick=()=>{tab=0;query='';home()};$('marks').onclick=()=>{tab=1;query='';home()}
@@ -103,6 +113,52 @@ function releasePage(){
    paper.replaceChildren()
  }
 }
+let marking=false,firstWord=null
+function endMarking(){
+ marking=false;firstWord=null;area=false
+ const p=$('paper')
+ if(p)p.classList.remove('area','marking')
+ const button=$('pen')
+ if(button){button.textContent='Marcar';button.classList.remove('on');button.setAttribute('aria-pressed','false')}
+}
+function startMarking(){
+ const p=$('paper')
+ if(!p)return
+ if(p.querySelector('.coverThumb'))return message('Avance até uma página com texto.')
+ marking=true;firstWord=null
+ $('pen').classList.add('on');$('pen').textContent='Cancelar';$('pen').setAttribute('aria-pressed','true')
+ if(p.querySelector('.passage')){
+   p.classList.add('marking')
+   paintText(p)
+   message('Toque na primeira palavra e depois na última.',4200)
+ }else{
+   area=true;p.classList.add('area');message('Arraste o dedo sobre a área que deseja destacar.')
+ }
+}
+function wordClick(e){
+ const w=e.target.closest('[data-start]')
+ if(!w||!marking)return
+ if(firstWord===null){
+   firstWord=w
+   w.style.backgroundColor=colors[color]
+   w.style.outline='2px solid #286953'
+   message('Agora toque na última palavra.',2000)
+   return
+ }
+ const from=Math.min(+firstWord.dataset.start,+w.dataset.start)
+ const to=Math.max(+firstWord.dataset.start+firstWord.textContent.length,+w.dataset.start+w.textContent.length)
+ const p=$('paper')
+ saveTextMark(p,from,to)
+}
+function saveTextMark(p,from,to){
+ const text=p.dataset.body.slice(from,to)
+ if(!text.trim())return
+ const item={text,page:active.page,color,rects:[],offset:from}
+ const index=active.marks.findIndex(m=>m.page===item.page&&m.offset===from&&m.text===text&&!m.rects.length)
+ if(index<0)active.marks.push(item);else active.marks[index]=item
+ endMarking();getSelection()?.removeAllRanges();paintText(p);save();message('Trecho marcado.',1200)
+}
+
 let readingText=false,fontSize=20
 function controls(){
  for(const id of ['textMode','original']){
@@ -142,6 +198,15 @@ function showText(p,content){
 }
 function paintText(p){
  const content=p.dataset.body
+ if(marking){
+   const body=document.createElement('div');body.className='passage'
+   for(const match of content.matchAll(/\S+|\s+/gu)){
+     if(!match[0].trim()){body.append(match[0]);continue}
+     const word=document.createElement('span')
+     word.dataset.start=match.index;word.textContent=match[0];body.append(word)
+   }
+   body.onclick=wordClick;p.replaceChildren(body);return
+ }
  const spans=[]
  for(const mark of active.marks){
    if(mark.page!==active.page||mark.rects.length||!mark.text)continue
@@ -167,11 +232,10 @@ function markText(selection,p){
  before.selectNodeContents(body);before.setEnd(range.startContainer,range.startOffset)
  const raw=range.toString(),text=raw.trim()
  if(!text)return
- active.marks.push({page:active.page,text,color,rects:[],offset:before.toString().length+raw.indexOf(text)})
- selection.removeAllRanges();save();paintText(p);message('Destaque adicionado',1100)
+ const start=before.toString().length+raw.indexOf(text);saveTextMark(p,start,start+text.length)
 }
 async function upload(files){
- if(busy||active||!files.length)return
+ if(busy||active||!files.length||!$('lib'))return
  busy=true
  const errors=[]
  for(const original of files){
@@ -205,11 +269,11 @@ $('file').onchange=e=>{upload([...e.target.files]);e.target.value=''}
 window.ondragover=e=>e.preventDefault();window.ondrop=e=>{e.preventDefault();upload([...e.dataTransfer.files])}
 async function openBook(b,page=b.page,forceText){
  if(busy)return;busy=true;message('Abrindo livro…',60000)
- try{await queue;const latest=await metadata(b.id);if(!tab)page=latest.page;Object.assign(b,latest);doc=await load(await getPDF(b.id));light=true;readingText=forceText??b.textMode??(mobile||b.pages>=250);fontSize=b.fontSize||20;active=b;zoom=1;area=false
+ try{await queue;const latest=await metadata(b.id);if(!tab&&forceText===undefined)page=latest.page;Object.assign(b,latest);doc=await load(await getPDF(b.id));light=true;readingText=forceText??b.textMode??(mobile||b.pages>=250);fontSize=b.fontSize||20;active=b;zoom=1;area=false
  $('home').hidden=true;$('reader').hidden=false;$('toast').hidden=true
  $('reader').innerHTML=`<div class="top">${btn('return','back','Voltar')}<b>${esc(b.title)}${cloud?'<span id="saveStatus" role="status">Nuvem</span>':''}</b><button id="notes">${icon('mark')} Destaques</button></div>
  <div class="views"><button id="textMode">Texto</button><button id="original">Página original</button><button id="fit">Ajustar</button><button id="download">Baixar PDF</button></div>
- <div class="palette">${colors.map((c,i)=>'<button aria-label="'+['Amarelo','Verde','Rosa','Azul'][i]+'" style="background:'+c+'" class="color"></button>').join('')}<button id="rectangle">${icon('area')} Área</button><button id="minus" aria-label="Reduzir">−</button><button id="plus" aria-label="Ampliar">+</button></div>
+ <div class="palette"><button id="pen" aria-pressed="false">Marcar</button>${colors.map((c,i)=>'<button aria-label="'+['Amarelo','Verde','Rosa','Azul'][i]+'" style="background:'+c+'" class="color"></button>').join('')}<button id="rectangle">${icon('area')} Área</button><button id="minus" aria-label="Reduzir">−</button><button id="plus" aria-label="Ampliar">+</button></div>
  <style>
  #reader,#paper{color-scheme:only light;forced-color-adjust:none}
  #paper{background:#fff;isolation:isolate}
@@ -262,6 +326,15 @@ async function openBook(b,page=b.page,forceText){
  #reader .bottom{flex-wrap:wrap}
  @media(max-width:430px){#reader .views button{padding:8px 6px;font-size:13px}#reader .palette{gap:7px}#reader .top button{font-size:13px}}
  @media(max-width:340px){#reader .views button{padding:8px 4px;font-size:12px}#reader .palette{gap:4px}}
+ #pen{background:#205641;color:white;padding:9px 11px;font-size:14px;touch-action:manipulation}
+ #reader #pen.on{background:#a44421;color:white}
+ #reader #rectangle{display:none!important}
+ #reader .palette{gap:8px}
+ #reader .color{touch-action:manipulation;width:29px;height:29px}
+ #paper.marking .passage,#paper.marking .passage *{user-select:none;-webkit-user-select:none;touch-action:pan-y;cursor:pointer}
+ .passage [data-start]{padding:3px 0}
+ #paper .passage mark{border-radius:3px}
+ @media(max-width:390px){#reader .palette{gap:7px}#reader #minus,#reader #plus{padding:4px 7px}#reader .color{width:26px;height:26px}#pen{font-size:13px;padding:9px 7px}}
  </style>
  <div id="stage"><div id="paper"></div></div><div class="bottom"><button id="prev">${icon("left")}Anterior</button><input type="number" aria-label="Página" id="page" min="1" max="${b.pages}"> de ${b.pages}<button id="next">Próxima${icon("right")}</button></div>`
  $('return').onclick=async()=>{active=null;pageToken++;releasePage();doc.destroy();$('reader').replaceChildren();await queue;if(cloud){try{books=await allBooks()}catch{message('Sem conexão. Confira o que foi salvo.',6000)}}home()}
@@ -301,8 +374,24 @@ async function openBook(b,page=b.page,forceText){
  $('minus').onclick=()=>changeSize(-1);$('plus').onclick=()=>changeSize(1)
  const dots=document.querySelectorAll('.color')
  function paint(){dots.forEach((d,i)=>d.classList.toggle('chosen',i===color))}
- dots.forEach((d,i)=>{d.onpointerdown=e=>{e.preventDefault();color=i;paint();highlight()};d.onclick=()=>{color=i;paint();highlight()}});paint()
- $('rectangle').onclick=()=>{area=!area;$('rectangle').classList.toggle('on',area);$('paper').classList.toggle('area',area);message(area?'Arraste sobre a área que deseja marcar.':'Selecione um texto e toque em uma cor.')}
+ dots.forEach((d,i)=>{
+   d.onpointerdown=e=>{e.preventDefault()}
+   d.onclick=()=>{
+     color=i;paint()
+     const sel=getSelection()
+     if(sel&&!sel.isCollapsed&&$('paper').contains(sel.anchorNode)){highlight();return}
+     if(!marking)startMarking()
+     else if(firstWord)firstWord.style.backgroundColor=colors[color]
+   }
+ });paint()
+ $('pen').onpointerdown=e=>e.preventDefault()
+ $('pen').onclick=()=>{
+   if(marking){endMarking();if($('paper').classList.contains('prose'))paintText($('paper'));return}
+   const sel=getSelection()
+   if(sel&&!sel.isCollapsed&&$('paper').contains(sel.anchorNode))highlight()
+   else startMarking()
+ }
+ $('rectangle').onclick=()=>{if(marking)endMarking();else startMarking()}
  go(page)
  }catch(e){console.error(e);message('Não foi possível abrir o PDF. '+e.message,8000)}finally{busy=false}
 }
@@ -310,7 +399,7 @@ function showMarks(){
  const pop=$('popup');pop.innerHTML='<div class="top"><h2>Destaques</h2>'+btn('exit','close','Fechar')+'</div>'
  $('exit').onclick=()=>pop.close()
  active.marks.forEach(m=>pop.append(markRow(active,m)))
- if(!active.marks.length)pop.insertAdjacentHTML('beforeend','<p>Selecione um trecho e toque em uma cor. Para páginas digitalizadas, use Área.</p>')
+ if(!active.marks.length)pop.insertAdjacentHTML('beforeend','<p>Em Texto, toque em Marcar e escolha a primeira e a última palavra. Na página original, toque em Marcar e arraste sobre o trecho.</p>')
  pop.showModal()
 }
 function go(n){active.page=Math.max(1,Math.min(active.pages,Math.round(n)||1));$('page').value=active.page;$('prev').disabled=active.page===1;$('next').disabled=active.page===active.pages;save();render()}
@@ -319,7 +408,7 @@ function draw(){
  for(const m of active.marks)if(m.page===active.page)for(const [x,y,w,h] of m.rects){
  const el=document.createElement('i');el.style.cssText='left:'+x+'%;top:'+y+'%;width:'+w+'%;height:'+h+'%;background:'+colors[m.color];paper.append(el)}
 }
-function add(text,rects){if(!rects.length)return;active.marks.push({page:active.page,text,color,rects});save();draw();message('Destaque adicionado',1500)}
+function add(text,rects){if(!rects.length)return;endMarking();active.marks.push({page:active.page,text,color,rects});save();draw();message('Destaque adicionado',1500)}
 function highlight(){
  const s=getSelection(),p=$('paper')
  if(!s.rangeCount||s.isCollapsed||!p.contains(s.anchorNode)||!p.contains(s.focusNode))return
@@ -329,6 +418,7 @@ function highlight(){
 }
 document.addEventListener('mousedown',e=>{if(e.target.closest('.color'))e.preventDefault()})
 async function render(anchor){
+ endMarking();getSelection()?.removeAllRanges()
  const token=++pageToken,p=$('paper'),stage=$('stage');releasePage()
  p.classList.remove('prose');p.style.cssText='padding:18px;text-align:center'
  stage.scrollTop=0;stage.scrollLeft=0
@@ -402,7 +492,7 @@ async function render(anchor){
  p.onpointerup=e=>{drag=null;if(!start)return;p.onpointermove(e);const s=preview.style;start=null;preview.remove();if(parseFloat(s.width)>.4&&parseFloat(s.height)>.2)add('Área marcada',[[s.left,s.top,s.width,s.height].map(parseFloat)])}
  p.onpointercancel=()=>{drag=null;start=null;preview?.remove()}
  layerTask=new pdf.TextLayer({textContentSource:pg.streamTextContent(),container:layer,viewport:v})
- try{await layerTask.render()}catch(e){if(token===pageToken)message('Para marcar esta página, use Área.')}
+ try{await layerTask.render()}catch(e){if(token===pageToken)message('Use Marcar e arraste sobre a página.')}
  if(token===pageToken){layerTask=null;pg.cleanup()}
  }catch(e){
    if(token!==pageToken)return
@@ -415,4 +505,4 @@ async function render(anchor){
 let resize,screenWidth=innerWidth;window.onresize=()=>{if(innerWidth===screenWidth)return;screenWidth=innerWidth;clearTimeout(resize);resize=setTimeout(()=>{if(active){const st=$('stage');if(!$('paper').classList.contains('prose')){zoom=1;render({x:.5,y:(st.scrollTop+st.clientHeight/2)/st.scrollHeight})}}},350)}
 window.onkeydown=e=>{if(active&&!$('popup').open&&e.target.tagName!=='INPUT'){if(e.key==='ArrowRight'||e.key==='PageDown')$('next').click();if(e.key==='ArrowLeft'||e.key==='PageUp')$('prev').click()}}
 $('home').innerHTML='<main>Abrindo biblioteca…</main>'
-try{await connect();books=await allBooks();home()}catch(e){$('home').innerHTML='<main>Não foi possível acessar sua biblioteca. <button onclick="location.reload()">Tentar novamente</button></main>'}
+try{books=await connect();pending=await localBooks();home()}catch(e){$('home').innerHTML='<main>Não foi possível acessar sua biblioteca. <button onclick="location.reload()">Tentar novamente</button></main>'}
